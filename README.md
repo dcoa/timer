@@ -80,7 +80,9 @@ These are the point of the app. Each can be turned off or retuned in Preferences
 ## Fixing mistakes
 
 No nudge catches everything, so the record is editable. **Reports** (right-click → Reports)
-groups your time by project and task for today, yesterday, this week or the last 7 days.
+groups your time by project and task for today, yesterday, this week, the last 7, 30 or 90
+days, this or last calendar month — or any exact span you pick from two calendars with the
+date-range button in the header.
 You can correct an entry's start and end times, reassign it to another task, delete it, add
 a session you forgot to track at all, and export the range to CSV.
 

@@ -65,6 +65,33 @@ def local_week_bounds():
     return start, end
 
 
+def local_month_bounds(offset_months=0):
+    """UTC bounds of a local calendar month, offset from the current one."""
+    today = now().astimezone().date()
+    month_index = today.year * 12 + (today.month - 1) + offset_months
+    year, month = divmod(month_index, 12)
+    first = _dt.date(year, month + 1, 1)
+    if month == 11:
+        next_first = _dt.date(year + 1, 1, 1)
+    else:
+        next_first = _dt.date(year, month + 2, 1)
+    start, _ = local_day_bounds(first)
+    _, end = local_day_bounds(next_first - _dt.timedelta(days=1))
+    return start, end
+
+
+def local_span_bounds(first_day, last_day):
+    """UTC bounds of an inclusive span of local calendar dates.
+
+    The days are ordered for the caller, so a range picked back-to-front still works.
+    """
+    if last_day < first_day:
+        first_day, last_day = last_day, first_day
+    start, _ = local_day_bounds(first_day)
+    _, end = local_day_bounds(last_day)
+    return start, end
+
+
 def format_duration(seconds, compact=False):
     """Render a duration. compact drops the hour when it is zero: 4:07 vs 0:04:07."""
     seconds = max(0, int(seconds))

@@ -13,6 +13,21 @@ from . import clock, db
 (COL_LABEL, COL_DURATION, COL_RANGE, COL_ENTRY_ID, COL_COLOR, COL_COLOR_SET,
  COL_WEIGHT) = range(7)
 
+RANGE_CHOICES = (
+    ("today", "Today"),
+    ("yesterday", "Yesterday"),
+    ("week", "This week"),
+    ("last7", "Last 7 days"),
+    ("month", "This month"),
+    ("lastmonth", "Last month"),
+    ("last30", "Last 30 days"),
+    ("last90", "Last 90 days"),
+    ("custom", "Custom range…"),
+)
+
+# Rolling windows ending today, keyed by the number of days they span.
+LAST_N_DAYS = {"last7": 7, "last30": 30, "last90": 90}
+
 WEIGHT_BOLD = 700
 WEIGHT_NORMAL = 400
 
@@ -45,12 +60,20 @@ class ReportsWindow(Gtk.Window):
         self.set_titlebar(header)
 
         self.range_combo = Gtk.ComboBoxText()
-        for key, label in (("today", "Today"), ("yesterday", "Yesterday"),
-                           ("week", "This week"), ("last7", "Last 7 days")):
+        for key, label in RANGE_CHOICES:
             self.range_combo.append(key, label)
-        self.range_combo.set_active_id("today")
-        self.range_combo.connect("changed", self._on_range_changed)
+        self.range_combo.set_active_id(self.range_mode)
+        self._range_handler = self.range_combo.connect("changed", self._on_range_changed)
         header.pack_start(self.range_combo)
+
+        # Re-selecting the active combo row emits nothing, so picking new custom dates
+        # needs its own button once "Custom range…" is already showing.
+        pick_dates = Gtk.Button.new_from_icon_name(
+            "x-office-calendar-symbolic", Gtk.IconSize.BUTTON
+        )
+        pick_dates.set_tooltip_text("Pick an exact date range")
+        pick_dates.connect("clicked", lambda *_: self._choose_custom_range())
+        header.pack_start(pick_dates)
 
         refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.BUTTON)
         refresh.set_tooltip_text("Refresh")
@@ -127,17 +150,36 @@ class ReportsWindow(Gtk.Window):
     # --- data ---
 
     def _bounds(self):
-        if self.range_mode == "today":
-            return clock.local_day_bounds()
+        if self.range_mode == "custom" and self._custom_start and self._custom_end:
+            return clock.local_span_bounds(self._custom_start, self._custom_end)
         if self.range_mode == "yesterday":
             return clock.local_day_bounds(offset_days=-1)
         if self.range_mode == "week":
             return clock.local_week_bounds()
-        if self.range_mode == "last7":
-            start, _ = clock.local_day_bounds(offset_days=-6)
+        if self.range_mode == "month":
+            return clock.local_month_bounds()
+        if self.range_mode == "lastmonth":
+            return clock.local_month_bounds(offset_months=-1)
+        if self.range_mode in LAST_N_DAYS:
+            start, _ = clock.local_day_bounds(offset_days=-(LAST_N_DAYS[self.range_mode] - 1))
             _, end = clock.local_day_bounds()
             return start, end
         return clock.local_day_bounds()
+
+    def _range_days(self):
+        """The first and last local calendar dates covered by the active range."""
+        start, end = self._bounds()
+        first = clock.to_local(start).date()
+        last = clock.to_local(end - dt.timedelta(seconds=1)).date()
+        return first, last
+
+    def _range_description(self):
+        first, last = self._range_days()
+        if first == last:
+            return f"{first:%a %d %b %Y}"
+        if first.year == last.year:
+            return f"{first:%d %b} – {last:%d %b %Y}"
+        return f"{first:%d %b %Y} – {last:%d %b %Y}"
 
     def reload(self):
         self.store.clear()
@@ -195,18 +237,44 @@ class ReportsWindow(Gtk.Window):
         running = self.tracker.current
         suffix = ""
         if running:
-            grand_total += db.entry_duration(running)
-            suffix = "  (timer running)"
+            overlap = min(clock.now(), end) - max(clock.from_iso(running["started_at"]), start)
+            seconds = int(overlap.total_seconds())
+            if seconds > 0:
+                grand_total += seconds
+                suffix = "  (timer running)"
 
         self.total_label.set_markup(
             f"<b>{clock.format_hours(grand_total)}</b>"
             f"<span size='small'>{GLib.markup_escape_text(suffix)}</span>"
         )
+        self.get_titlebar().set_subtitle(self._range_description())
         self.tree.expand_all()
 
     def _on_range_changed(self, combo):
-        self.range_mode = combo.get_active_id()
+        mode = combo.get_active_id()
+        if mode == "custom":
+            self._choose_custom_range()
+            return
+        self.range_mode = mode
         self.reload()
+
+    def _choose_custom_range(self):
+        """Ask for two dates. Cancelling leaves the previous range untouched."""
+        first, last = self._range_days()
+        chosen = DateRangeDialog(self, first, last).run_and_get()
+        if chosen is None:
+            self._set_combo_mode(self.range_mode)
+            return
+        self._custom_start, self._custom_end = chosen
+        self.range_mode = "custom"
+        self._set_combo_mode("custom")
+        self.reload()
+
+    def _set_combo_mode(self, mode):
+        """Move the combo without re-entering the changed handler."""
+        self.range_combo.handler_block(self._range_handler)
+        self.range_combo.set_active_id(mode)
+        self.range_combo.handler_unblock(self._range_handler)
 
     # --- editing ---
 
@@ -258,12 +326,18 @@ class ReportsWindow(Gtk.Window):
         chooser.add_buttons(
             "Cancel", Gtk.ResponseType.CANCEL, "Save", Gtk.ResponseType.ACCEPT
         )
-        chooser.set_current_name(f"tasktimer-{self.range_mode}.csv")
+        chooser.set_current_name(f"tasktimer-{self._export_slug()}.csv")
         chooser.set_do_overwrite_confirmation(True)
 
         if chooser.run() == Gtk.ResponseType.ACCEPT:
             self._write_csv(chooser.get_filename())
         chooser.destroy()
+
+    def _export_slug(self):
+        if self.range_mode == "custom":
+            first, last = self._range_days()
+            return f"{first:%Y%m%d}-{last:%Y%m%d}"
+        return self.range_mode
 
     def _write_csv(self, path):
         import csv
@@ -409,6 +483,58 @@ class EntryDialog(Gtk.Dialog):
 
             self.destroy()
             return True
+
+
+class DateRangeDialog(Gtk.Dialog):
+    """Pick an inclusive first/last day for a custom report range."""
+
+    def __init__(self, parent, first_day, last_day):
+        super().__init__(title="Custom range", transient_for=parent, modal=True)
+        self.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Show", Gtk.ResponseType.OK)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        box.set_margin_top(12)
+        box.set_margin_bottom(12)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+        self.get_content_area().add(box)
+
+        self.from_calendar = _calendar("From", first_day, box)
+        self.to_calendar = _calendar("To", last_day, box)
+
+        self.show_all()
+
+    def run_and_get(self):
+        """Returns (first_day, last_day) as dates, or None if cancelled."""
+        response = self.run()
+        result = None
+        if response == Gtk.ResponseType.OK:
+            first = _calendar_date(self.from_calendar)
+            last = _calendar_date(self.to_calendar)
+            result = (first, last) if first <= last else (last, first)
+        self.destroy()
+        return result
+
+
+def _calendar(title, day, box):
+    column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    label = Gtk.Label(label=title)
+    label.set_xalign(0.0)
+    column.pack_start(label, False, False, 0)
+
+    calendar = Gtk.Calendar()
+    # Gtk.Calendar counts months from zero.
+    calendar.select_month(day.month - 1, day.year)
+    calendar.select_day(day.day)
+    column.pack_start(calendar, True, True, 0)
+
+    box.pack_start(column, True, True, 0)
+    return calendar
+
+
+def _calendar_date(calendar):
+    year, month, day = calendar.get_date()
+    return dt.date(year, month + 1, day)
 
 
 def _label(text):
