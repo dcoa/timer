@@ -13,7 +13,7 @@ no task can be chosen.
 
 from .gtkinit import Gdk, GLib, Gtk, Pango
 
-from . import db
+from . import clock, db
 from .swatch import ColorDot
 
 WIDTH = 320
@@ -28,6 +28,8 @@ class PickerWindow(Gtk.Window):
         self.tracker = app.tracker
         self._rows = []
         self._anchor_to = None
+        # Set only when opened from the not-tracking reminder; cleared on close.
+        self._started_at = None
 
         self.set_decorated(False)
         self.set_resizable(False)
@@ -64,6 +66,13 @@ class PickerWindow(Gtk.Window):
         self.search.connect("key-press-event", self._on_key)
         box.pack_start(self.search, False, False, 0)
 
+        # Shown only when opened from the not-tracking reminder: whether the chosen task
+        # should count the untracked stretch or start from now.
+        self.count_check = Gtk.CheckButton()
+        self.count_check.set_active(True)
+        self.count_check.set_no_show_all(True)
+        box.pack_start(self.count_check, False, False, 0)
+
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroller.set_min_content_height(220)
@@ -91,10 +100,20 @@ class PickerWindow(Gtk.Window):
 
     # --- showing and placing ---
 
-    def open(self, anchor=None):
-        """Show the picker just above the widget, focused and ready for typing."""
+    def open(self, anchor=None, started_at=None):
+        """Show the picker just above the widget, focused and ready for typing.
+
+        With `started_at`, the chosen task starts backdated to that moment.
+        """
         if anchor is not None:
             self._anchor_to = anchor
+        self._started_at = started_at
+        if started_at is not None:
+            untracked = clock.format_hours((clock.now() - started_at).total_seconds())
+            since = clock.to_local(started_at).strftime("%H:%M")
+            self.count_check.set_label(f"Count the last {untracked} (since {since})")
+            self.count_check.set_active(True)
+        self.count_check.set_visible(started_at is not None)
         self.search.set_text("")
         self._populate()
 
@@ -142,6 +161,7 @@ class PickerWindow(Gtk.Window):
         return monitor.get_workarea()
 
     def close_picker(self):
+        self._started_at = None
         self.hide()
 
     # Kept so callers read naturally next to open().
@@ -341,15 +361,21 @@ class PickerWindow(Gtk.Window):
             return True
         return False
 
+    def _start(self, task_id):
+        if self._started_at is not None and self.count_check.get_active():
+            self.tracker.start_since(task_id, self._started_at)
+        else:
+            self.tracker.start(task_id)
+
     def _perform(self, action):
         if not action:
             return
         kind, identifier, name = action
         if kind == "start":
-            self.tracker.start(identifier)
+            self._start(identifier)
         elif kind == "create":
             task_id = db.find_or_create_task(self.conn, identifier, name)
-            self.tracker.start(task_id)
+            self._start(task_id)
         elif kind == "new_project":
             self._create_in_default_project(name)
         self.popdown()
@@ -360,7 +386,7 @@ class PickerWindow(Gtk.Window):
         projects = db.list_projects(self.conn)
         project_id = projects[0]["id"] if projects else db.create_project(self.conn, "General")
         task_id = db.find_or_create_task(self.conn, project_id, name)
-        self.tracker.start(task_id)
+        self._start(task_id)
         self.popdown()
 
     def _on_stop(self, _button):

@@ -85,8 +85,9 @@ class NudgeTestCase(unittest.TestCase):
             conn = self.conn
             widget = FakeWidget()
 
-            def show_picker_from_nudge(self):
+            def show_picker_from_nudge(self, started_at=None):
                 outer.picker_opened = True
+                outer.picker_started_at = started_at
 
             def show_reports(self):
                 outer.reports_opened = True
@@ -157,14 +158,49 @@ class NudgeTestCase(unittest.TestCase):
         self.tick()
         self.assertEqual(len(self.posted), 2)
 
-    def test_discarding_idle_truncates_the_entry_to_when_idling_began(self):
+    def test_discarding_idle_cuts_the_gap_and_keeps_the_timer_running(self):
         self.cfg.set("idle_enabled", True)
         self.tracker.start(self.task_a)
         self.advance(minutes=35)      # 10 min of work, then 25 idle
         self.idle_value = 25 * 60
         self.tick()
 
-        self.only().click("discard")
+        self.only().click("discard idle")
+        current = self.tracker.current
+        self.assertEqual(current["task_name"], "Wireframes")
+        self.assertEqual(self.tracker.elapsed(), 0)
+        start, end = self.clock.local_day_bounds()
+        entry = self.db.entries_between(self.conn, start, end)[0]
+        self.assertEqual(self.db.entry_duration(entry), 10 * 60)
+
+    def test_discarding_idle_after_returning_keeps_the_work_since_the_return(self):
+        self.cfg.set("idle_enabled", True)
+        self.tracker.start(self.task_a)
+        self.advance(minutes=35)      # 10 min of work, then 25 idle
+        self.idle_value = 25 * 60
+        self.tick()
+
+        self.advance(minutes=1)
+        self.idle_value = 30          # came back 30s ago
+        self.tick()
+        self.advance(minutes=7)       # worked a while before noticing the notification
+        self.idle_value = 0
+        self.tick()
+
+        self.only().click("discard idle")
+        self.assertEqual(self.tracker.elapsed(), 7 * 60 + 30)
+        start, end = self.clock.local_day_bounds()
+        older = self.db.entries_between(self.conn, start, end)[0]
+        self.assertEqual(self.db.entry_duration(older), 10 * 60)
+
+    def test_discard_and_stop_truncates_the_entry_to_when_idling_began(self):
+        self.cfg.set("idle_enabled", True)
+        self.tracker.start(self.task_a)
+        self.advance(minutes=35)      # 10 min of work, then 25 idle
+        self.idle_value = 25 * 60
+        self.tick()
+
+        self.only().click("discard & stop")
         self.assertFalse(self.tracker.is_running)
         start, end = self.clock.local_day_bounds()
         entry = self.db.entries_between(self.conn, start, end)[0]
@@ -181,19 +217,6 @@ class NudgeTestCase(unittest.TestCase):
         self.assertTrue(self.tracker.is_running)
         self.assertEqual(self.tracker.elapsed(), 35 * 60)
 
-    def test_stopping_from_the_idle_nudge_closes_the_entry_now(self):
-        self.cfg.set("idle_enabled", True)
-        self.tracker.start(self.task_a)
-        self.advance(minutes=35)
-        self.idle_value = 25 * 60
-        self.tick()
-
-        self.only().click("stop")
-        self.assertFalse(self.tracker.is_running)
-        start, end = self.clock.local_day_bounds()
-        self.assertEqual(self.db.entry_duration(
-            self.db.entries_between(self.conn, start, end)[0]), 35 * 60)
-
     def test_idle_buttons_do_nothing_once_the_user_switched_tasks(self):
         """The notification may be clicked long after it appeared; by then it must not
         truncate whatever is running now."""
@@ -205,7 +228,8 @@ class NudgeTestCase(unittest.TestCase):
 
         self.tracker.start(self.task_b)   # user came back and switched
         self.advance(minutes=5)
-        self.only().click("discard")
+        for label in ("discard idle", "discard & stop"):
+            self.only().click(label)
 
         current = self.tracker.current
         self.assertIsNotNone(current)
@@ -246,7 +270,27 @@ class NudgeTestCase(unittest.TestCase):
         self.tick()
         self.assertEqual(self.posted, [])
 
-    def test_reminder_offers_recent_tasks_and_starts_the_chosen_one(self):
+    def test_reminder_offers_the_last_task_counted_or_from_now(self):
+        self.cfg.set("reminder_enabled", True)
+        self.tracker.start(self.task_a)
+        self.advance(minutes=1)
+        self.tracker.stop()
+        self.tracker.start(self.task_b)   # most recent
+        self.advance(minutes=5)
+        self.tracker.stop()
+
+        self.idle_value = 5
+        self.tick()
+        self.advance(minutes=20)
+        self.tick()
+
+        self.assertEqual(self.only().labels(), [
+            "Acme · Client call · count 20m",
+            "Acme · Client call · from now",
+            "Choose…",
+        ])
+
+    def test_reminder_from_now_discards_the_untracked_time(self):
         self.cfg.set("reminder_enabled", True)
         self.tracker.start(self.task_b)
         self.advance(minutes=5)
@@ -257,10 +301,9 @@ class NudgeTestCase(unittest.TestCase):
         self.advance(minutes=20)
         self.tick()
 
-        note = self.only()
-        self.assertTrue(any("Client call" in label for label in note.labels()))
-        note.click("Client call")
+        self.only().click("from now")
         self.assertEqual(self.tracker.current["task_name"], "Client call")
+        self.assertEqual(self.tracker.elapsed(), 0)
 
     def test_reminder_choose_button_opens_the_picker(self):
         self.cfg.set("reminder_enabled", True)
@@ -271,6 +314,68 @@ class NudgeTestCase(unittest.TestCase):
 
         self.only().click("choose")
         self.assertTrue(self.picker_opened)
+
+    def test_reminder_counts_the_untracked_time_from_when_work_began(self):
+        self.cfg.set("reminder_enabled", True)
+        self.tracker.start(self.task_b)
+        self.advance(minutes=5)
+        self.tracker.stop()
+
+        self.idle_value = 5
+        self.tick()                   # untracked work starts being counted here
+        working_since = self.fake_now
+        self.advance(minutes=20)
+        self.tick()
+
+        note = self.only()
+        self.advance(minutes=3)       # clicked a little later
+        note.click("count")
+        self.assertEqual(self.tracker.elapsed(), 23 * 60)
+
+        note.click("choose")
+        self.assertEqual(self.picker_started_at, working_since)
+
+    def test_reminder_never_backdates_over_already_tracked_time(self):
+        self.cfg.set("reminder_enabled", True)
+        self.tracker.start(self.task_a)   # history, so the task is offered as a button
+        self.advance(minutes=1)
+        self.tracker.stop()
+        self.idle_value = 5
+        self.tick()
+        self.advance(minutes=20)
+        self.tick()
+        note = self.only()
+
+        # Tracked something by hand before getting round to the notification.
+        self.tracker.start(self.task_a)
+        self.advance(minutes=10)
+        self.tracker.stop()
+        self.advance(minutes=2)
+
+        note.click("count")
+        self.assertEqual(self.tracker.elapsed(), 2 * 60)
+
+    def test_reminder_button_switches_at_the_click_if_a_timer_is_running(self):
+        self.cfg.set("reminder_enabled", True)
+        self.tracker.start(self.task_b)
+        self.advance(minutes=1)
+        self.tracker.stop()
+        self.idle_value = 5
+        self.tick()
+        self.advance(minutes=20)
+        self.tick()
+        note = self.only()
+
+        self.tracker.start(self.task_a)
+        self.advance(minutes=4)
+        note.click("count")
+        self.assertEqual(self.tracker.current["task_name"], "Client call")
+        self.assertEqual(self.tracker.elapsed(), 0)
+        start, end = self.clock.local_day_bounds()
+        by_task = {row["task_name"]: self.db.entry_duration(row)
+                   for row in self.db.entries_between(self.conn, start, end)
+                   if row["task_name"] == "Wireframes"}
+        self.assertEqual(by_task["Wireframes"], 4 * 60)
 
     def test_reminder_stops_once_a_timer_is_running(self):
         self.cfg.set("reminder_enabled", True)

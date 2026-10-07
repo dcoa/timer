@@ -217,6 +217,12 @@ def start_entry(conn, task_id, started_at, target_secs=None):
     return cur.lastrowid
 
 
+def last_ended_at(conn):
+    """When the most recent finished entry ended, or None if there is none."""
+    row = conn.execute("SELECT MAX(ended_at) AS ended FROM entries").fetchone()
+    return clock.from_iso(row["ended"])
+
+
 def close_entry(conn, entry_id, ended_at):
     conn.execute(
         "UPDATE entries SET ended_at = ?, last_seen_at = ? WHERE id = ?",

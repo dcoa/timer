@@ -115,6 +115,37 @@ class TrackerTestCase(unittest.TestCase):
         start, end = self.clock.local_day_bounds()
         self.assertEqual(self.db.entries_between(self.conn, start, end), [])
 
+    def test_skip_idle_cuts_the_gap_but_keeps_the_task_running(self):
+        self.tracker.start(self.task_a)
+        self.advance(minutes=30)  # 5 min of work, 20 idle, 5 since coming back
+        idle_started = self.fake_now - dt.timedelta(minutes=25)
+        resumed_at = self.fake_now - dt.timedelta(minutes=5)
+
+        self.tracker.skip_idle(idle_started, resumed_at)
+        current = self.tracker.current
+        self.assertEqual(current["task_id"], self.task_a)
+        self.assertEqual(self.tracker.elapsed(), 5 * 60)
+        start, end = self.clock.local_day_bounds()
+        closed = self.db.entries_between(self.conn, start, end)[0]
+        self.assertEqual(self.db.entry_duration(closed), 5 * 60)
+
+    def test_skip_idle_carries_over_what_is_left_of_the_countdown(self):
+        self.tracker.start(self.task_a, target_secs=25 * 60)
+        self.advance(minutes=30)  # 10 min of work, then 20 idle
+        self.tracker.skip_idle(self.fake_now - dt.timedelta(minutes=20))
+        self.assertEqual(self.tracker.remaining(), 15 * 60)
+
+    def test_skip_idle_replaces_an_entry_that_contains_only_idle_time(self):
+        idle_started = self.fake_now - dt.timedelta(minutes=5)
+        self.tracker.start(self.task_a)
+        self.advance(minutes=2)
+
+        self.tracker.skip_idle(idle_started)
+        self.assertEqual(self.tracker.current["task_id"], self.task_a)
+        self.assertEqual(self.tracker.elapsed(), 0)
+        start, end = self.clock.local_day_bounds()
+        self.assertEqual(self.db.entries_between(self.conn, start, end), [])
+
     # --- crash recovery ---
 
     def test_a_fresh_heartbeat_resumes_the_timer_silently(self):

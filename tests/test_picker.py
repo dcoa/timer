@@ -98,6 +98,32 @@ class PickerTestCase(unittest.TestCase):
         self.assertIsNotNone(current)
         self.assertEqual(current["task_name"], "Standup")
 
+    def _open_from_reminder(self, untracked_mins):
+        import datetime as dt
+        from tasktimer import clock
+        since = clock.now() - dt.timedelta(minutes=untracked_mins)
+        self.picker.open(started_at=since)
+        self.picker.search.set_text("standup")
+        self.picker._populate()
+        return next(a for a in self.actions() if a[0] == "start")
+
+    def test_the_count_checkbox_is_hidden_when_opened_normally(self):
+        self.picker.open()
+        self.assertFalse(self.picker.count_check.get_visible())
+
+    def test_opened_from_the_reminder_it_counts_the_untracked_time_by_default(self):
+        start = self._open_from_reminder(20)
+        self.assertTrue(self.picker.count_check.get_visible())
+        self.assertIn("20m", self.picker.count_check.get_label())
+        self.picker._perform(start)
+        self.assertGreaterEqual(self.tracker.elapsed(), 20 * 60)
+
+    def test_unticking_the_checkbox_starts_from_now(self):
+        start = self._open_from_reminder(20)
+        self.picker.count_check.set_active(False)
+        self.picker._perform(start)
+        self.assertLess(self.tracker.elapsed(), 60)
+
     def test_creating_from_the_search_makes_the_task_and_starts_it(self):
         self.picker.search.set_text("Retro notes")
         self.picker._populate()

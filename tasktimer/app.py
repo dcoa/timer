@@ -131,17 +131,20 @@ class TaskTimerApp(Gtk.Application):
 
     # --- UI entry points ---
 
-    def show_picker(self, parent=None):
+    def show_picker(self, parent=None, started_at=None):
         if self._picker is None:
             self._picker = PickerWindow(self)
             self.add_window(self._picker)
-        self._picker.open(anchor=parent or self.widget)
+        self._picker.open(anchor=parent or self.widget, started_at=started_at)
 
-    def show_picker_from_nudge(self):
-        """Opened from a notification button, so the widget must come forward first."""
+    def show_picker_from_nudge(self, started_at=None):
+        """Opened from a notification button, so the widget must come forward first.
+
+        `started_at` backdates whatever gets picked to when untracked work began.
+        """
         if self.widget:
             self.widget.present()
-            self.show_picker(self.widget)
+            self.show_picker(self.widget, started_at)
 
     def start_last_or_pick(self, parent):
         """The play button starts the most recent task, or asks when there is none."""

@@ -62,12 +62,17 @@ These are the point of the app. Each can be turned off or retuned in Preferences
 
 1. **Idle detection** — if a timer is running while your keyboard and mouse have been idle
    past the threshold (default 10 min), you get a notification offering **Keep time**,
-   **Discard idle**, or **Stop now**. Discarding trims the entry back to the moment you
-   actually stopped working, not to when you clicked.
+   **Discard idle**, or **Discard & stop**. Discard idle cuts the away time out and keeps
+   the same task running: the entry ends where you stopped working and a new one picks up
+   from when you came back (not when you clicked), carrying over any countdown left.
+   Discard & stop trims the entry back to when you went idle and stops the timer.
 
 2. **Not-tracking reminder** — if you are at the desk with no timer running for longer
    than the threshold (default 15 min), you are asked what you are working on, with
-   one-click buttons for your two most recent tasks. It stays quiet when you are away.
+   one-click buttons for your most recent task: **· count 20m** starts it back when the
+   untracked work began, **· from now** discards that time. **Choose…** opens the picker
+   with a *Count the last 20m* checkbox for the same choice on any task. Counted time
+   never reaches back past the end of your last entry. It stays quiet when you are away.
 
 3. **Countdown alarm** — set a target from the right-click menu. When it elapses you get a
    notification, a sound, and a flashing widget, with **Stop timer**, **+5 min**, and

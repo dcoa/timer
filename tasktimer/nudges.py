@@ -26,6 +26,9 @@ class Nudges:
         self.conn = app.conn
 
         self._idle_notified = False
+        # The open idle episode: shared with that notification's buttons so a click
+        # that comes after the user has returned knows when they actually came back.
+        self._idle_episode = None
         self._reminder_last_sent = None
         self._not_tracking_since = None
         self._alarm_fired_for_entry = None
@@ -64,17 +67,22 @@ class Nudges:
         running = self.tracker.current
         if not running:
             self._idle_notified = False
+            self._idle_episode = None
             return
 
         threshold = self.config.get("idle_threshold_secs")
         if idle_secs < threshold:
             self._idle_notified = False   # user came back; re-arm for next time
+            if self._idle_episode is not None:
+                self._idle_episode["resumed_at"] = now - dt.timedelta(seconds=idle_secs)
+                self._idle_episode = None
             return
         if self._idle_notified:
             return
         self._idle_notified = True
 
         idle_started = now - dt.timedelta(seconds=idle_secs)
+        episode = self._idle_episode = {"resumed_at": None}
         entry_id = running["id"]
         label = f"{running['project_name']} · {running['task_name']}"
         idle_text = clock.format_hours(idle_secs)
@@ -88,12 +96,13 @@ class Nudges:
             # switched tasks between the notification appearing and being clicked.
             current = self.tracker.current
             if current and current["id"] == entry_id:
-                self.tracker.discard_idle(idle_started)
+                # Clicked while still away: the click itself is the return.
+                self.tracker.skip_idle(idle_started, episode["resumed_at"])
 
-        def stop_now():
+        def discard_and_stop():
             current = self.tracker.current
             if current and current["id"] == entry_id:
-                self.tracker.stop()
+                self.tracker.discard_idle(idle_started)
 
         notify.send(
             "Still tracking, but you have been away",
@@ -102,7 +111,7 @@ class Nudges:
             actions=(
                 ("Keep time", keep),
                 (f"Discard idle ({idle_text})", discard),
-                ("Stop now", stop_now),
+                ("Discard & stop", discard_and_stop),
             ),
             urgency="normal",
             icon="appointment-missed-symbolic",
@@ -137,18 +146,31 @@ class Nudges:
                 return
         self._reminder_last_sent = now
 
+        # The most recent task gets a one-click choice between counting the untracked
+        # stretch (starting back where the work began) and starting from now; anything
+        # else goes through the picker, which offers the same choice as a checkbox.
+        since = self._not_tracking_since
+        untracked_text = clock.format_hours(untracked)
         actions = []
-        for task in db.recent_tasks(self.conn, limit=2):
-            task_id = task["id"]
+        recent = db.recent_tasks(self.conn, limit=1)
+        if recent:
+            task_id = recent[0]["id"]
+            task = recent[0]
+            label = f"{task['project_name']} · {task['name']}"
             actions.append(
-                (f"{task['project_name']} · {task['name']}",
-                 lambda tid=task_id: self.tracker.start(tid))
+                (f"{label} · count {untracked_text}",
+                 lambda: self.tracker.start_since(task_id, since))
             )
-        actions.append(("Choose…", lambda: self.app.show_picker_from_nudge()))
+            actions.append(
+                (f"{label} · from now", lambda: self.tracker.start(task_id))
+            )
+        actions.append(("Choose…", lambda: self.app.show_picker_from_nudge(since)))
 
+        started = clock.to_local(since).strftime("%H:%M")
         notify.send(
             "Not tracking anything",
-            f"You have been working for {clock.format_hours(untracked)} without a timer.",
+            f"You have been working for {untracked_text} without a timer "
+            f"(since {started}).",
             actions=tuple(actions),
             urgency="normal",
             icon="alarm-symbolic",

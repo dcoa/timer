@@ -68,6 +68,20 @@ class Tracker:
         self._notify()
         return entry_id
 
+    def start_since(self, task_id, since):
+        """Start a task backdated to `since`, when untracked work began.
+
+        The start never reaches back into the previous entry, so recovered time cannot
+        overlap time already tracked. If a timer is running by now, this is a plain
+        switch at the current moment — backdating would rewrite that timer's end.
+        """
+        if since is None or self.is_running:
+            return self.start(task_id)
+        last_end = db.last_ended_at(self.conn)
+        if last_end is not None:
+            since = max(since, last_end)
+        return self.start(task_id, started_at=min(since, clock.now()))
+
     def stop(self, ended_at=None):
         """Stop the running timer. Returns the closed entry id, or None."""
         running = self.current
@@ -111,6 +125,33 @@ class Tracker:
         db.close_entry(self.conn, running["id"], idle_started_at)
         self._notify()
         return running["id"]
+
+    def skip_idle(self, idle_started_at, resumed_at=None):
+        """Cut an idle gap out of the running entry while leaving the timer running.
+
+        The entry is closed where idleness began and the same task reopens at
+        `resumed_at` (default: now), so the gap is simply untracked. A countdown carries
+        over with only what was left of it. Returns the new running entry id.
+        """
+        running = self.current
+        if not running:
+            return None
+        now = clock.now()
+        started = clock.from_iso(running["started_at"])
+        resumed = min(max(resumed_at or now, idle_started_at, started), now)
+
+        target = running["target_secs"]
+        if idle_started_at <= started:
+            db.delete_entry(self.conn, running["id"])
+        else:
+            db.close_entry(self.conn, running["id"], idle_started_at)
+            if target:
+                worked = int((idle_started_at - started).total_seconds())
+                target = target - worked if target > worked else None
+
+        entry_id = db.start_entry(self.conn, running["task_id"], resumed, target)
+        self._notify()
+        return entry_id
 
     def set_target(self, target_secs):
         """Attach or clear a countdown on the running entry."""
